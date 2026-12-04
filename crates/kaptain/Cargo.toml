@@ -1,0 +1,12 @@
+[package]
+name = "kaptain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "A next-generation Kubernetes node autoscaler and Karpenter alternative"
+publish = false
+
+[lints]
+workspace = true
