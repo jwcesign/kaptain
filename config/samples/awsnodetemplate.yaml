@@ -1,0 +1,29 @@
+# Names, amounts, and counts are illustrative.
+apiVersion: kaptain.sh/v1alpha1
+kind: AWSNodeTemplate
+metadata:
+  name: aws-default
+spec:
+  subnetSelectorTerms:
+    - tags:
+        kaptain.sh/discovery: example-cluster
+  securityGroupSelectorTerms:
+    - tags:
+        kaptain.sh/discovery: example-cluster
+  instanceProfile: example-node-profile
+  amiFamily: AL2023
+  amiSelectorTerms:
+    - id: ami-0123456789abcdef0
+  blockDeviceMappings:
+    - deviceName: /dev/xvda
+      ebs:
+        volumeType: gp3
+        volumeSizeGiB: "max(40, 20 + $VCPU * 4 + $MEMORY_GIB * 0.5)"
+        encrypted: true
+        deleteOnTermination: true
+        iops: 3000
+        throughput: 125
+  tags:
+    example.com/team: platform
+  kubelet:
+    maxPods: 58

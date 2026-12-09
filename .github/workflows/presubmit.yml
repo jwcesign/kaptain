@@ -1,4 +1,4 @@
-name: CI
+name: Presubmit
 
 on:
   push:
@@ -10,12 +10,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: presubmit-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  rust:
-    name: Rust
+  checks:
+    name: Checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
@@ -29,13 +29,6 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Verify container limits
-        shell: bash
-        run: |
-          test "$(cat /sys/fs/cgroup/memory.max)" = 2147483648
-          test "$(cat /sys/fs/cgroup/memory.swap.max)" = 0
-          cat /sys/fs/cgroup/cpu.max
-
       - name: Install Rust components
         run: rustup component add rustfmt clippy
 
@@ -45,22 +38,24 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
 
+      - name: Generate CRDs
+        run: cargo run --locked --quiet --jobs 1 --bin crdgen -- --output-dir /tmp/kaptain-crds
+
+      - name: Upload generated CRDs
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: crds
+          path: /tmp/kaptain-crds
+          if-no-files-found: error
+
       - name: Run tests
         run: cargo test --workspace --locked --jobs 1 -- --test-threads=1
+
+      - name: Check committed CRDs
+        run: cargo run --locked --quiet --jobs 1 --bin crdgen -- --check
 
       - name: Build documentation
         run: cargo doc --workspace --no-deps --locked --jobs 1
 
       - name: Run binary
         run: cargo run --locked --quiet --jobs 1 -p kaptain
-
-      - name: Report memory usage
-        if: always()
-        shell: bash
-        run: |
-          for metric in memory.peak memory.swap.current memory.events; do
-            if test -r "/sys/fs/cgroup/$metric"; then
-              echo "$metric"
-              cat "/sys/fs/cgroup/$metric"
-            fi
-          done

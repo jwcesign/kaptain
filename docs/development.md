@@ -1,48 +1,96 @@
-# Development
+# Developer guide
 
-## Toolchain
+This guide covers building KAPTAIN, running checks, and updating generated
+manifests. Run all commands from the repository root. For the contribution
+process and commit requirements, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
-Use Rust 1.100.1 or newer. `rust-toolchain.toml` selects the local stable
-toolchain with rustfmt and Clippy. CI uses Rust 1.100.1; update the CI image and
-the workspace baseline together after validating a toolchain upgrade.
+## Prerequisites
 
-A native C linker is required for executables. On Ubuntu, `build-essential`
-provides it. The bootstrap has no third-party crate or native library
-dependencies.
+- Git.
+- Rust 1.100.1 or newer, installed with [rustup](https://rustup.rs/).
+- A native C compiler and linker. On Ubuntu and Debian, install `build-essential`.
 
-## Run and check
+[rust-toolchain.toml](../rust-toolchain.toml) selects the stable toolchain with
+rustfmt and Clippy. The workspace [Cargo.toml](../Cargo.toml) declares the minimum
+Rust version, and [presubmit](../.github/workflows/presubmit.yml) pins its CI
+toolchain. Update the workspace baseline and CI toolchain together when changing
+the supported compiler version.
+
+The current API schema tests and CRD generator run without a Kubernetes cluster
+or cloud credentials.
+
+## Build and run
+
+The root [Cargo.toml](../Cargo.toml) defines the workspace. The main application
+package lives in [kaptain/](../kaptain), with its own
+[Cargo.toml](../kaptain/Cargo.toml).
 
 ```sh
+cargo build --locked --jobs 1 -p kaptain
 cargo run --locked --jobs 1 -p kaptain
-cargo fmt --all -- --check
-cargo check --locked --jobs 1 -p kaptain
 ```
 
-Choose the smallest relevant validation for a change. The initial binary has
-no business tests; its smoke check is compiling and running it to print the
-version. Add tests for meaningful behavior and regressions as features arrive.
+The main binary currently prints its version. Controllers and cloud provider
+integrations are not implemented yet.
 
-For targeted tests, select the package and test explicitly and keep both build
-and test concurrency at one:
+## Formatting and linting
 
 ```sh
-cargo test --locked --jobs 1 -p kaptain <test_filter> -- --test-threads=1
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
 ```
 
-Check that a test filter actually runs tests. A command that runs zero tests
-does not validate a feature.
+Run `cargo fmt --all` to apply formatting changes. Clippy warnings fail the
+presubmit check.
 
-## CI and shared hosts
+## Tests
 
-CI runs formatting, Clippy, tests, and documentation sequentially in a container
-with 2 GiB memory, no swap, and one CPU. Build and test concurrency are explicitly
-set to one, and the workflow verifies the memory limits before validation.
+Use the smallest test scope that covers the change. For API definitions and
+validation rules, run the schema tests:
 
-On a shared development host, check available RAM, swap, memory pressure, and
-existing build or test processes before a heavy job. Run full suites and other
-memory-intensive validation only inside a verified cgroup or container with
-aggregate memory and swap limits. Leave at least 4 GiB of available RAM outside
-the full job budget; lower the budget or defer when that headroom is unavailable.
-Do not overlap heavy jobs. Monitor memory and pressure, stop only the job you
-started if headroom is lost or sustained reclaim develops, and retain its logs.
-Worker counts alone do not enforce aggregate resource limits.
+```sh
+cargo test --locked --jobs 1 -p kaptain --test api_schema -- --test-threads=1
+```
+
+To select one test, add its name before `--`. Confirm that the filter actually
+runs tests; a successful run with zero tests does not validate the change.
+
+For broader changes, run the complete Rust test suite:
+
+```sh
+cargo test --workspace --locked --jobs 1 -- --test-threads=1
+```
+
+## CRD manifests
+
+Rust API definitions in [src/api](../kaptain/src/api) generate the
+manifests in [config/crd](../config/crd). The standalone generator and consistency
+checks live in [crdgen.rs](../kaptain/src/bin/crdgen.rs). Regenerate manifests after
+changing an API definition, then check that the committed files match:
+
+```sh
+cargo run --locked --jobs 1 --bin crdgen
+cargo run --locked --jobs 1 --bin crdgen -- --check
+```
+
+Use `--output-dir PATH` to write manifests to another directory. Commit generated
+YAML with the corresponding Rust definitions, and update affected
+[examples](../config/samples). Do not edit generated manifests by hand.
+
+## Documentation
+
+Build the Rust API documentation with:
+
+```sh
+cargo doc --workspace --no-deps --locked --jobs 1
+```
+
+## Presubmit
+
+The [presubmit workflow](../.github/workflows/presubmit.yml) runs formatting,
+Clippy, tests, CRD generation and consistency checks, documentation, and a CLI
+smoke check. Its workflow file is the reference for the complete set of commands.
+
+The examples above limit build and test concurrency. On shared hosts, check
+available resources before resource-intensive validation and use container or
+cgroup limits for the whole job; worker counts alone do not bound memory use.

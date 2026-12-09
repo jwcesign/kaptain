@@ -1,0 +1,36 @@
+# Names, amounts, and counts are illustrative.
+apiVersion: kaptain.sh/v1alpha1
+kind: AWSCommitment
+metadata:
+  name: aws-compute-baseline
+spec:
+  expiresAt: "2027-12-09T00:00:00+08:00"
+  computeSavingsPlan:
+    hourlyCommitment: "5"
+    term: 1y
+    paymentOption: NoUpfront
+---
+apiVersion: kaptain.sh/v1alpha1
+kind: AWSCommitment
+metadata:
+  name: aws-instance-baseline
+spec:
+  expiresAt: "2027-12-09T00:00:00+08:00"
+  ec2InstanceSavingsPlan:
+    region: us-east-1
+    instanceFamily: m7i
+    hourlyCommitment: "5"
+    term: 1y
+    paymentOption: NoUpfront
+---
+apiVersion: kaptain.sh/v1alpha1
+kind: AWSCommitment
+metadata:
+  name: aws-reserved-baseline
+spec:
+  expiresAt: "2027-12-09T00:00:00+08:00"
+  reservedInstance:
+    region: us-east-1
+    scope: Regional
+    instanceType: m7i.xlarge
+    count: 4

@@ -1,0 +1,52 @@
+# Names, amounts, and counts are illustrative.
+apiVersion: kaptain.sh/v1alpha1
+kind: NodePool
+metadata:
+  name: general-on-demand
+spec:
+  templateRef:
+    kind: AWSNodeTemplate
+    name: aws-default
+  commitmentRefs:
+    - kind: AWSCommitment
+      name: aws-compute-baseline
+  priority: 50
+  requirements:
+    - key: kubernetes.io/arch
+      operator: In
+      values: [amd64]
+    - key: node.kubernetes.io/instance-type
+      operator: In
+      values: [m6i.large, m6a.large]
+    - key: topology.kubernetes.io/zone
+      operator: In
+      values: [us-east-1a, us-east-1b]
+    - key: kaptain.sh/capacity-type
+      operator: In
+      values: [on-demand]
+  node:
+    labels:
+      example.com/team: platform
+    taints: []
+    startupTaints: []
+  limits:
+    nodes: 8
+    cpu: "32"
+    memory: 128Gi
+  reuseTTL: 6h
+  consolidateAfter: 5m
+  coordinatedDisruption: false
+  disruptionRules:
+    - reasons: [Empty]
+      nodeBudget: 5
+      window: 5m
+    - reasons: [Drifted]
+      nodeBudget: 3
+      window: 1h
+    - reasons: [Cheaper]
+      nodeBudget: 1
+      window: 1h
+      schedule: "0 0 * * *"
+      duration: 8h
+      timeZone: Asia/Shanghai
+  lifecycle: Active
