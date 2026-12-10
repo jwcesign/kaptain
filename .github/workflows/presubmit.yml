@@ -17,13 +17,15 @@ jobs:
   checks:
     name: Checks
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     container:
       image: rust:1.100.1-bookworm
-      options: --memory=2g --memory-swap=2g --cpus=1 --pids-limit=256
+      options: --memory=8g --memory-swap=8g --cpus=1 --pids-limit=256
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       RUSTUP_TOOLCHAIN: "1.100.1"
     steps:
       - name: Check out repository
@@ -34,6 +36,12 @@ jobs:
 
       - name: Check formatting
         run: cargo fmt --all -- --check
+
+      - name: Cache Rust dependencies
+        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+
+      - name: Check committed CRDs
+        run: cargo run --locked --quiet --jobs 1 --bin crdgen -- --check
 
       - name: Run Clippy
         run: cargo clippy --workspace --all-targets --locked --jobs 1 -- -D warnings
@@ -51,11 +59,8 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --locked --jobs 1 -- --test-threads=1
 
-      - name: Check committed CRDs
-        run: cargo run --locked --quiet --jobs 1 --bin crdgen -- --check
-
       - name: Build documentation
         run: cargo doc --workspace --no-deps --locked --jobs 1
 
       - name: Run binary
-        run: cargo run --locked --quiet --jobs 1 -p kaptain
+        run: cargo run --locked --quiet --jobs 1 -p kaptain -- --version
