@@ -13,6 +13,7 @@
 // limitations under the License.
 
 mod app;
+mod defaults;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -23,7 +24,7 @@ use clap::Parser;
 #[command(version, about)]
 struct Args {
     /// Path to the mounted controller configuration file.
-    #[arg(long, default_value = "/etc/kaptain/config.yaml")]
+    #[arg(long, default_value = defaults::DEFAULT_CONFIG_PATH)]
     config: PathBuf,
 }
 

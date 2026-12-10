@@ -17,9 +17,11 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-use tracing_subscriber::{EnvFilter, filter::LevelFilter};
+use tracing_subscriber::EnvFilter;
 
 use kaptain::{AwsProvider, CloudProvider, Config};
+
+use crate::defaults::DEFAULT_LOG_LEVEL;
 
 pub(crate) async fn run(config_path: PathBuf) -> Result<(), Box<dyn Error>> {
     init_logging();
@@ -43,7 +45,7 @@ fn init_logging() {
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::builder()
-                .with_default_directive(LevelFilter::INFO.into())
+                .with_default_directive(DEFAULT_LOG_LEVEL.into())
                 .from_env_lossy(),
         )
         .json()
