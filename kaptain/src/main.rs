@@ -12,6 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-fn main() {
-    println!("kaptain {}", env!("CARGO_PKG_VERSION"));
+mod app;
+
+use std::error::Error;
+use std::path::PathBuf;
+
+use clap::Parser;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Args {
+    /// Path to the mounted controller configuration file.
+    #[arg(long, default_value = "/etc/kaptain/config.yaml")]
+    config: PathBuf,
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<(), Box<dyn Error>> {
+    let args = Args::parse();
+    app::run(args.config).await
 }

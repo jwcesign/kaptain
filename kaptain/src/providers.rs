@@ -12,6 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Versioned Kubernetes APIs. Cloud implementations share one API group.
+//! Cloud provider implementations.
 
-pub mod v1alpha1;
+pub(crate) mod aws;

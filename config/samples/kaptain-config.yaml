@@ -1,0 +1,2 @@
+# Mount this file as /etc/kaptain/config.yaml using the kaptain-config ConfigMap.
+cloudProvider: aws
