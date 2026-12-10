@@ -4,9 +4,9 @@ A next-generation Kubernetes node autoscaler and Karpenter alternative.
 
 ## Status
 
-Early development. The initial Rust workspace provides a runnable binary that
-prints its version. Kubernetes controllers and cloud provider integrations are
-future work.
+Early development. Rust definitions and generated CRDs cover NodePool,
+AWSCommitment, and AWSNodeTemplate. The main binary prints its version;
+Kubernetes controllers and cloud provider integrations are future work.
 
 ## Getting started
 
@@ -32,8 +32,7 @@ cargo check --locked --jobs 1 -p kaptain
 ```
 
 See the [development guide](docs/development.md) for validation and resource
-limits, the [architecture notes](docs/architecture.md) for code organization,
-and the [contribution guide](CONTRIBUTING.md) for signed commits.
+limits, and the [contribution guide](CONTRIBUTING.md) for signed commits.
 
 ## License
 
