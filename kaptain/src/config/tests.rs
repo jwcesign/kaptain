@@ -1,0 +1,45 @@
+// Copyright 2026 The Kaptain Authors.
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     https://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+
+#[test]
+fn sample_selects_aws_and_existing_global_settings_remain_compatible() {
+    let sample = include_str!("../../../config/samples/kaptain-config.yaml");
+    let config: Config = serde_saphyr::from_str(sample).unwrap();
+    assert_eq!(config.cloud_provider, CloudProvider::Aws);
+    let with_webhook =
+        format!("{sample}\nprovisionFilterWebhook:\n  service:\n    name: example-policy\n");
+    assert!(serde_saphyr::from_str::<Config>(&with_webhook).is_ok());
+}
+
+#[test]
+fn cloud_provider_is_required_and_unsupported_clouds_are_rejected() {
+    for contents in ["{}", "cloudProvider: gcp", "cloudProvider: AWS"] {
+        assert!(serde_saphyr::from_str::<Config>(contents).is_err());
+    }
+}
+
+#[test]
+fn invalid_config_preserves_the_parse_error_source() {
+    let error = Config::load(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/invalid-config.yaml"
+    ))
+    .unwrap_err();
+    assert!(
+        std::error::Error::source(&error)
+            .is_some_and(|source| source.is::<Box<serde_saphyr::Error>>())
+    );
+}

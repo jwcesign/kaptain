@@ -18,13 +18,13 @@ use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use kaptain::api::v1alpha1::{
+use kaptain_api::v1alpha1::{
     AWSCommitment, AWSCommitmentSpec, AWSNodeTemplate, AWSNodeTemplateSpec, NodePool, NodePoolSpec,
 };
 
-const POOL: &str = include_str!("../../config/samples/nodepool.yaml");
-const TEMPLATE: &str = include_str!("../../config/samples/awsnodetemplate.yaml");
-const COMMITMENTS: &str = include_str!("../../config/samples/awscommitment.yaml");
+const POOL: &str = include_str!("../../../config/samples/nodepool.yaml");
+const TEMPLATE: &str = include_str!("../../../config/samples/awsnodetemplate.yaml");
+const COMMITMENTS: &str = include_str!("../../../config/samples/awscommitment.yaml");
 
 fn sample<T: DeserializeOwned + Serialize>(text: &str) -> Value {
     let resource: T = serde_saphyr::from_str(text).expect("example matches its Rust API");

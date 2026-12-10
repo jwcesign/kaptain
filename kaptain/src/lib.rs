@@ -12,6 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Kubernetes API definitions for KAPTAIN.
+//! Controller configuration and cloud clients for KAPTAIN.
 
-pub mod api;
+mod config;
+mod providers;
+
+pub use config::{CloudProvider, Config, ConfigError};
+pub use providers::aws::{AwsConfigError, AwsProvider};
