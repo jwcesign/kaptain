@@ -30,7 +30,7 @@ data:
   config: |
     [default]
     region = us-east-1
-    endpoint_url = http://moto.moto-lab.svc:5000
+    endpoint_url = http://moto.moto-dev.svc:5000
   # Dummy credentials for the local Moto server only.
   credentials: |
     [default]
