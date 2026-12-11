@@ -16,6 +16,7 @@ aws-sdk-iam = "1"
 aws-sdk-ssm = "1"
 clap = { version = "4.5", features = ["derive"] }
 k8s-openapi.workspace = true
+kaptain-api.workspace = true
 kube = { workspace = true, features = ["client", "rustls-tls"] }
 serde.workspace = true
 serde-saphyr.workspace = true
@@ -23,9 +24,6 @@ thiserror = "2.0"
 tokio = { version = "1", features = ["macros", "rt", "signal", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-
-[dev-dependencies]
-kaptain-api.workspace = true
 
 [lints]
 workspace = true

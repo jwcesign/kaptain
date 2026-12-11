@@ -14,8 +14,12 @@
 
 //! Shared AWS clients using the SDK's refreshable default credentials chain.
 
+mod subnet;
+
 use aws_config::{BehaviorVersion, SdkConfig};
 use thiserror::Error;
+
+pub use subnet::SubnetResolutionError;
 
 /// AWS service clients shared by controllers and resource resolvers.
 pub struct AwsProvider {

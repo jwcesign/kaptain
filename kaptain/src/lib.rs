@@ -18,4 +18,4 @@ mod config;
 mod providers;
 
 pub use config::{CloudProvider, Config, ConfigError};
-pub use providers::aws::{AwsConfigError, AwsProvider};
+pub use providers::aws::{AwsConfigError, AwsProvider, SubnetResolutionError};
