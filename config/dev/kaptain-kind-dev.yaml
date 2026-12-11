@@ -1,0 +1,88 @@
+# Local development only: Moto endpoint and dummy AWS profile.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kaptain-system
+  labels:
+    kaptain.sh/managed-by: kaptain-local-kind-dev
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kaptain
+  namespace: kaptain-system
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaptain-config
+  namespace: kaptain-system
+data:
+  config.yaml: |
+    cloudProvider: aws
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: kaptain-aws-profile
+  namespace: kaptain-system
+data:
+  config: |
+    [default]
+    region = us-east-1
+    endpoint_url = http://moto.moto-lab.svc:5000
+  # Dummy credentials for the local Moto server only.
+  credentials: |
+    [default]
+    aws_access_key_id = testing
+    aws_secret_access_key = testing
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kaptain
+  namespace: kaptain-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      kaptain.sh/app: kaptain
+  template:
+    metadata:
+      labels:
+        kaptain.sh/app: kaptain
+    spec:
+      serviceAccountName: kaptain
+      nodeSelector:
+        node-role.kubernetes.io/control-plane: ""
+      containers:
+        - name: kaptain
+          image: rko://kaptain
+          imagePullPolicy: Never
+          args:
+            - --config=/etc/kaptain/config.yaml
+          env:
+            - name: HOME
+              value: /home/kaptain
+            - name: RUST_LOG
+              value: kaptain=debug
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/kaptain
+              readOnly: true
+            - name: aws-profile
+              mountPath: /home/kaptain/.aws
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: kaptain-config
+        - name: aws-profile
+          configMap:
+            name: kaptain-aws-profile
