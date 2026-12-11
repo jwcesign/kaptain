@@ -15,6 +15,7 @@
 //! Controller bootstrap and process shutdown.
 
 use std::error::Error;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use tracing_subscriber::EnvFilter;
@@ -48,7 +49,7 @@ fn init_logging() {
                 .with_default_directive(DEFAULT_LOG_LEVEL.into())
                 .from_env_lossy(),
         )
-        .json()
+        .with_ansi(std::io::stdout().is_terminal())
         .with_writer(std::io::stdout)
         .init();
 }
