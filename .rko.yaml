@@ -1,0 +1,8 @@
+defaultBaseImage: cgr.dev/chainguard/glibc-dynamic:latest@sha256:4f076ea9e26eb05353ab8aa0af7c43f0f6086152a52dc30b212dbdd7147565c3
+builds:
+  - main: kaptain
+    bin: kaptain
+    profile: dev
+    env:
+      - CARGO_PROFILE_DEV_DEBUG=0
+      - CARGO_INCREMENTAL=0
