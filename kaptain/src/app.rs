@@ -23,9 +23,15 @@ use tracing_subscriber::EnvFilter;
 use kaptain::{AwsProvider, CloudProvider, Config};
 
 use crate::defaults::DEFAULT_LOG_LEVEL;
+use crate::version::COMMIT;
 
 pub(crate) async fn run(config_path: PathBuf) -> Result<(), Box<dyn Error>> {
     init_logging();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        commit = COMMIT,
+        "Starting Kaptain"
+    );
     let config = Config::load(config_path)?;
     let _kubernetes = kube::Client::try_default().await?;
 

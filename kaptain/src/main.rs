@@ -14,6 +14,7 @@
 
 mod app;
 mod defaults;
+mod version;
 
 use std::error::Error;
 use std::path::PathBuf;
@@ -21,7 +22,7 @@ use std::path::PathBuf;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(version, about)]
+#[command(version = version::VERSION, about)]
 struct Args {
     /// Path to the mounted controller configuration file.
     #[arg(long, default_value = defaults::DEFAULT_CONFIG_PATH)]
