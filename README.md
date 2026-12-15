@@ -6,12 +6,15 @@ A next-generation Kubernetes node autoscaler and Karpenter alternative.
 
 Early development. Rust definitions and generated CRDs cover NodePool,
 AWSCommitment, and AWSNodeTemplate. The AWSNodeTemplate controller resolves
-subnets and security groups. The NodePool controller reports whether
-`spec.templateRef` points to an existing AWSNodeTemplate that is not being
-deleted. Check `TemplateRefResolved` in `kubectl get np -o yaml`. A resolved
-template can still have `Ready=False` or `Ready=Unknown`. Kaptain rechecks
-resolved references every five minutes and retries missing or deleting
-templates and lookup failures every 30 seconds.
+subnets and security groups.
+
+Run `kubectl get np` to check the `READY` column. A NodePool is ready when
+its referenced template reports `Ready=True` for its current generation.
+Missing, deleting, unsupported, or unready templates produce `False`. A failed
+lookup or a missing, stale, or unknown readiness condition produces `Unknown`.
+
+Use `kubectl get np -o yaml` to check `TemplateRefResolved` separately.
+Changes to a template trigger a refresh of all pools that reference it.
 
 ## Getting started
 
@@ -39,7 +42,7 @@ cargo run --locked --jobs 1 -p kaptain -- --config config/samples/kaptain-config
 The configuration selects `cloudProvider: aws`. AWS credentials and region use
 the SDK's standard configuration chain, including shared profiles, IRSA, and
 EKS Pod Identity. The NodePool controller needs permission to list and watch
-`nodepools`, get `awsnodetemplates`, and update `nodepools/status`.
+`nodepools`, get, list and watch `awsnodetemplates`, and update `nodepools/status`.
 
 ## Development
 

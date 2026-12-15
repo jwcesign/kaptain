@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Resolve NodePool template references independently of template readiness.
+//! Resolve NodePool template references and track current template readiness.
 
 use std::sync::Arc;
 
@@ -20,34 +20,57 @@ use futures_util::StreamExt;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kaptain_api::v1alpha1::{NodePool, common::ResourceStatus};
 use kube::api::PostParams;
-use kube::core::{ApiResource, DynamicObject, PartialObjectMeta};
+use kube::core::{ApiResource, NotUsed, Object};
 use kube::runtime::controller::{Action, Config as ControllerConfig};
+use kube::runtime::reflector::ObjectRef;
 use kube::runtime::{Controller, watcher};
 use kube::{Api, Client, ResourceExt};
 
 use super::conditions::{
-    RESOLUTION_FAILED, RESOLVED, STATUS_FALSE, STATUS_TRUE, STATUS_UNKNOWN, TEMPLATE_DELETING,
-    TEMPLATE_NOT_FOUND, TEMPLATE_REF_RESOLVED, UNSUPPORTED_KIND, set_condition,
+    DEPENDENCIES_NOT_READY, DEPENDENCIES_UNKNOWN, READY, RESOLUTION_FAILED, RESOLVED, STATUS_FALSE,
+    STATUS_TRUE, STATUS_UNKNOWN, TEMPLATE_DELETING, TEMPLATE_NOT_FOUND, TEMPLATE_REF_RESOLVED,
+    UNSUPPORTED_KIND, set_condition,
 };
 use super::defaults::{
     CONFLICT_RETRY_INTERVAL, DEFAULT_MAX_CONCURRENT_RECONCILES, REFRESH_INTERVAL, RETRY_INTERVAL,
 };
 
+// Read only the metadata and conditions shared by all provider templates.
+type NodeTemplate = Object<NotUsed, ResourceStatus>;
+
 struct Context {
     pools: Api<NodePool>,
-    templates: Api<DynamicObject>,
+    templates: Api<NodeTemplate>,
     template_kind: String,
 }
 
 pub(crate) async fn run(client: Client, template: ApiResource) {
     let pools = Api::all(client.clone());
+    let controller = Controller::<NodePool>::new(pools.clone(), watcher::Config::default());
+    let store = controller.store();
+    let kind = template.kind.clone();
     let context = Arc::new(Context {
-        pools: pools.clone(),
+        pools,
         templates: Api::all_with(client, &template),
-        template_kind: template.kind,
+        template_kind: kind.clone(),
     });
-    Controller::new(pools, watcher::Config::default())
+    controller
         .with_config(ControllerConfig::default().concurrency(DEFAULT_MAX_CONCURRENT_RECONCILES))
+        .watches_with(
+            context.templates.clone(),
+            template,
+            watcher::Config::default(),
+            move |template| {
+                let name = template.name_any();
+                store
+                    .state_filter(|pool| {
+                        let reference = &pool.spec.template_ref;
+                        reference.kind == kind && reference.name == name
+                    })
+                    .into_iter()
+                    .map(|pool| ObjectRef::from_obj(pool.as_ref()))
+            },
+        )
         .shutdown_on_signal()
         .run(reconcile, error_policy, context)
         .for_each(|result| async move {
@@ -62,9 +85,7 @@ async fn reconcile(pool: Arc<NodePool>, context: Arc<Context>) -> Result<Action,
     if pool.metadata.deletion_timestamp.is_some() {
         return Ok(Action::await_change());
     }
-    let lookup = context
-        .templates
-        .get_metadata_opt(&pool.spec.template_ref.name);
+    let lookup = context.templates.get_opt(&pool.spec.template_ref.name);
     let (status, action) = resolve_template(&pool, &context.template_kind, lookup).await;
     if pool.status.as_ref() != Some(&status) {
         let mut updated = (*pool).clone();
@@ -90,11 +111,13 @@ fn error_policy(_: Arc<NodePool>, error: &kube::Error, _: Arc<Context>) -> Actio
 async fn resolve_template(
     pool: &NodePool,
     template_kind: &str,
-    lookup: impl Future<Output = kube::Result<Option<PartialObjectMeta>>>,
+    lookup: impl Future<Output = kube::Result<Option<NodeTemplate>>>,
 ) -> (ResourceStatus, Action) {
     let reference = &pool.spec.template_ref;
     let name = &reference.name;
-    let (state, reason, message) = if reference.kind != template_kind {
+    let supported = reference.kind == template_kind;
+    let mut readiness = None;
+    let (ref_status, ref_reason, ref_message) = if !supported {
         (
             STATUS_FALSE,
             UNSUPPORTED_KIND,
@@ -107,7 +130,10 @@ async fn resolve_template(
                 TEMPLATE_DELETING,
                 format!("{template_kind} {name} is being deleted"),
             ),
-            Ok(Some(_)) => (STATUS_TRUE, RESOLVED, String::new()),
+            Ok(Some(template)) => {
+                readiness = Some(template_readiness(&template, template_kind, name));
+                (STATUS_TRUE, RESOLVED, String::new())
+            }
             Ok(None) => (
                 STATUS_FALSE,
                 TEMPLATE_NOT_FOUND,
@@ -124,23 +150,63 @@ async fn resolve_template(
         }
     };
     let generation = pool.metadata.generation.unwrap_or_default();
+    let now = Time(k8s_openapi::jiff::Timestamp::now());
     let mut status = pool.status.clone().unwrap_or_default();
     status.observed_generation = Some(generation);
     set_condition(
         &mut status.conditions,
         TEMPLATE_REF_RESOLVED,
-        state,
-        reason,
-        message,
+        ref_status,
+        ref_reason,
+        ref_message.clone(),
         generation,
-        &Time(k8s_openapi::jiff::Timestamp::now()),
+        &now,
     );
-    let action = match reason {
-        RESOLVED => Action::requeue(REFRESH_INTERVAL),
-        UNSUPPORTED_KIND => Action::await_change(),
-        _ => Action::requeue(RETRY_INTERVAL),
+    let (ready_status, ready_reason, ready_message) =
+        readiness.unwrap_or((ref_status, ref_reason, ref_message));
+    set_condition(
+        &mut status.conditions,
+        READY,
+        ready_status,
+        ready_reason,
+        ready_message,
+        generation,
+        &now,
+    );
+    let action = if !supported {
+        Action::await_change()
+    } else if ready_status == STATUS_TRUE {
+        Action::requeue(REFRESH_INTERVAL)
+    } else {
+        Action::requeue(RETRY_INTERVAL)
     };
     (status, action)
+}
+
+fn template_readiness(
+    template: &NodeTemplate,
+    kind: &str,
+    name: &str,
+) -> (&'static str, &'static str, String) {
+    let ready = template.status.as_ref().and_then(|status| {
+        let generation = template.metadata.generation?;
+        status.conditions.iter().find(|condition| {
+            condition.type_ == READY && condition.observed_generation == Some(generation)
+        })
+    });
+    match ready.map(|condition| condition.status.as_str()) {
+        Some(STATUS_TRUE) => (STATUS_TRUE, RESOLVED, String::new()),
+        Some(STATUS_FALSE) => (
+            STATUS_FALSE,
+            DEPENDENCIES_NOT_READY,
+            format!("{kind} {name} is not ready"),
+        ),
+        _ => (
+            STATUS_UNKNOWN,
+            DEPENDENCIES_UNKNOWN,
+            format!("Waiting for {kind} {name} to report readiness for its current generation"),
+        ),
+    }
 }
 
 #[cfg(test)]
