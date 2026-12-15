@@ -23,19 +23,32 @@ mod node_template;
 use std::error::Error;
 
 use kube::Client;
+use kube::core::ClusterResourceScope;
 
-use crate::Config;
-use crate::runtime::Manager;
+use crate::runtime::{Manager, SharedWatch, WatchedResource};
+use crate::{CloudProvider, Config};
 
 /// Run the NodePool and NodeTemplate controllers until shutdown.
 ///
 /// # Errors
 /// Returns an error if cloud initialization or shutdown signal handling fails.
 pub async fn run(config: Config, client: Client) -> Result<(), Box<dyn Error>> {
+    match config.cloud_provider {
+        CloudProvider::AWS => run_with(client, node_template::aws::register).await,
+    }
+}
+
+async fn run_with<T, E>(
+    client: Client,
+    register_template: impl AsyncFnOnce(&mut Manager, Client) -> Result<SharedWatch<T>, E>,
+) -> Result<(), Box<dyn Error>>
+where
+    T: WatchedResource<Scope = ClusterResourceScope>,
+    E: Error + 'static,
+{
     let mut manager = Manager::default();
-    let template =
-        node_template::register(&mut manager, client.clone(), config.cloud_provider).await?;
-    manager.register(node_pool::Controller::new(client, template));
+    let templates = register_template(&mut manager, client.clone()).await?;
+    node_pool::register(&mut manager, client, templates);
     manager.run().await?;
     Ok(())
 }

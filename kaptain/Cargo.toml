@@ -20,7 +20,7 @@ futures-util = "0.3"
 http = "1"
 k8s-openapi.workspace = true
 kaptain-api.workspace = true
-kube = { workspace = true, features = ["client", "runtime", "rustls-tls"] }
+kube = { workspace = true, features = ["client", "unstable-runtime", "rustls-tls"] }
 serde.workspace = true
 serde-saphyr.workspace = true
 thiserror = "2.0"
