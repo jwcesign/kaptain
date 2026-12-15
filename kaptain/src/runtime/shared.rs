@@ -27,6 +27,7 @@ use tokio::time::timeout;
 
 use super::RETRY_INTERVAL;
 
+#[derive(Clone)]
 pub(crate) struct SharedStore<K: Resource<DynamicType = ()> + 'static> {
     store: Store<K>,
     healthy: watch::Receiver<bool>,

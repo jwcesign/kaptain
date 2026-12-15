@@ -15,6 +15,7 @@
 //! Run typed controllers and their supporting tasks until shutdown.
 
 mod shared;
+mod watch;
 
 use std::error::Error;
 use std::fmt::Debug;
@@ -26,13 +27,14 @@ use futures_util::StreamExt;
 use futures_util::future::{BoxFuture, join_all};
 use futures_util::stream::FuturesUnordered;
 use kube::runtime::controller::{Action, Config};
-use kube::runtime::reflector::{ObjectRef, ReflectHandle, Store};
+use kube::runtime::reflector::{ReflectHandle, Store};
 use kube::runtime::{Controller, WatchStreamExt, reflector, watcher};
 use kube::{Api, Resource};
 use serde::de::DeserializeOwned;
 use tokio::sync::Notify;
 use tokio::time::interval;
 
+use self::watch::ControllerBuilder;
 pub(crate) use shared::SharedStore;
 
 const DEFAULT_MAX_CONCURRENT_RECONCILES: u16 = 100;
@@ -82,6 +84,10 @@ pub(crate) struct SharedWatch<K: WatchedResource> {
 }
 
 impl<K: WatchedResource> SharedWatch<K> {
+    pub(crate) fn cache(&self) -> SharedStore<K> {
+        self.cache.clone()
+    }
+
     pub(crate) fn store(&self) -> Store<K> {
         self.events.reader()
     }
@@ -131,22 +137,8 @@ impl Manager {
         )
     }
 
-    /// Reconcile dependents on shared events and recheck all references after a relist.
-    pub(crate) fn register_watching<R: Reconciler, K: WatchedResource>(
-        &mut self,
-        dependency: SharedWatch<K>,
-        build: impl FnOnce(SharedStore<K>) -> R,
-        map: impl Fn(&Store<R::Resource>, &K) -> Vec<ObjectRef<R::Resource>> + Send + Sync + 'static,
-    ) {
-        let SharedWatch { cache, events } = dependency;
-        let resyncs = cache.resyncs();
-        let reconciler = build(cache);
-        let controller = Controller::new(reconciler.api().clone(), watcher::Config::default());
-        let store = controller.store();
-        let controller = controller
-            .reconcile_all_on(resyncs)
-            .watches_shared_stream(events, move |event| map(&store, &event));
-        self.register(reconciler, controller);
+    pub(crate) fn controller<R: Reconciler>(&mut self, reconciler: R) -> ControllerBuilder<'_, R> {
+        ControllerBuilder::new(self, reconciler)
     }
 
     pub(crate) fn add(&mut self, task: impl Future<Output = ()> + Send + 'static) {

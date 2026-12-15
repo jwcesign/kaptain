@@ -44,14 +44,14 @@ pub(super) fn register<T: WatchedResource<Scope = ClusterResourceScope>>(
     client: Client,
     templates: SharedWatch<T>,
 ) {
-    manager.register_watching(
-        templates,
-        |templates| Controller {
-            pools: Api::all(client),
-            templates,
-        },
-        referencing_pools,
-    );
+    let pools = Controller {
+        pools: Api::all(client),
+        templates: templates.cache(),
+    };
+    manager
+        .controller(pools)
+        .watch(templates, referencing_pools)
+        .register();
 }
 
 fn referencing_pools<T: Resource<DynamicType = ()>>(
