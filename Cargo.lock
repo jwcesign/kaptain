@@ -2000,6 +2000,7 @@ dependencies = [
  "clap",
  "const_format",
  "futures-util",
+ "getrandom 0.4.4",
  "git2",
  "http",
  "k8s-openapi",

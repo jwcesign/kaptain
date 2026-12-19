@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
+
+use aws_sdk_ec2::types::{BlockDeviceMapping as ImageDevice, EbsBlockDevice, Image};
 use aws_sdk_eks::types::{Certificate, Cluster as EKSCluster, KubernetesNetworkConfigResponse};
-use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use serde_json::json;
 
-use super::super::instance_type::tests::launch_catalog;
+use super::super::disk::AL2023_KUBELET_DEVICE;
+use super::super::instance_type::tests::{launch_catalog, provider};
 use super::*;
 
 fn cluster() -> Cluster {
@@ -82,8 +85,8 @@ fn groups_by_rendered_disks_and_max_pods_and_keeps_only_allowed_offerings() {
     assert_eq!(groups.len(), 2);
     let keys: Vec<_> = groups.keys().copied().collect();
     for plan in groups.into_values() {
-        let data = plan.data;
-        let disk = &data.disks[0].ebs;
+        let data = plan.data.request().unwrap();
+        let disk = data.block_device_mappings()[0].ebs().unwrap();
         let names: Vec<_> = plan
             .overrides
             .iter()
@@ -92,7 +95,7 @@ fn groups_by_rendered_disks_and_max_pods_and_keeps_only_allowed_offerings() {
                 o.instance_type().unwrap().as_str()
             })
             .collect();
-        let mime = String::from_utf8(STANDARD.decode(data.user_data).unwrap()).unwrap();
+        let mime = String::from_utf8(STANDARD.decode(data.user_data().unwrap()).unwrap()).unwrap();
         let config: serde_json::Value = serde_json::from_str(
             mime.split("\r\n\r\n")
                 .nth(2)
@@ -107,7 +110,7 @@ fn groups_by_rendered_disks_and_max_pods_and_keeps_only_allowed_offerings() {
             ["m5.xlarge"] => (44, 58),
             _ => panic!("unexpected group {names:?}"),
         };
-        assert_eq!(disk.volume_size_gib, Some(IntOrString::Int(size)));
+        assert_eq!(disk.volume_size(), Some(size));
         assert_eq!(config["spec"]["kubelet"]["config"]["maxPods"], pods);
         assert_eq!(config["spec"]["cluster"]["certificateAuthority"], "Q0E=");
         assert_eq!(
@@ -159,8 +162,14 @@ fn extra_disks_split_groups_and_snapshot_sizes_stay_unset() {
     )
     .unwrap();
     assert_eq!(groups.len(), 3);
-    let data = groups.into_values().next().unwrap().data;
-    assert_eq!(data.disks[2].ebs.volume_size_gib, None);
+    let request = groups.into_values().next().unwrap().data.request().unwrap();
+    assert_eq!(
+        request.block_device_mappings()[2]
+            .ebs()
+            .unwrap()
+            .volume_size(),
+        None
+    );
 }
 
 #[test]
@@ -172,4 +181,89 @@ fn user_scripts_are_separate_mime_parts() {
     assert!(mime.contains("text/x-shellscript\r\n\r\n#!/bin/bash\necho test\r\n--KAPTAIN--"));
     assert!(render("#cloud-config").is_err());
     assert!(render("#!/bin/sh\n--KAPTAIN--").is_err());
+}
+
+#[tokio::test]
+async fn only_groups_large_enough_for_the_ami_survive() {
+    let mut provider = provider();
+    let catalog = launch_catalog();
+    *provider.instance_types.get_mut() = catalog.clone();
+    let cache = &provider.launch_templates;
+    assert!(cache.cluster.set(cluster()).is_ok());
+    let image = Image::builder()
+        .image_id("ami-test")
+        .root_device_name(AL2023_KUBELET_DEVICE)
+        .block_device_mappings(
+            ImageDevice::builder()
+                .device_name(AL2023_KUBELET_DEVICE)
+                .ebs(EbsBlockDevice::builder().volume_size(42).build())
+                .build(),
+        )
+        .build();
+    cache.record_image(&image).await;
+
+    let mut ni = instance();
+    let t = template();
+    let capacity = CapacityType::OnDemand;
+    let status = ready_status(&ni, &t).unwrap();
+    // Both groups are cached, but the AMI needs more than the smaller group's 40 GiB.
+    for key in plans(&catalog, &ni, &t, status, &cluster(), capacity)
+        .unwrap()
+        .into_keys()
+    {
+        cache
+            .get_or_create(key, async |token| {
+                Ok(TemplateVersion::builder()
+                    .launch_template_id(token)
+                    .version("1")
+                    .build())
+            })
+            .await
+            .unwrap();
+    }
+    let groups = provider
+        .ensure_launch_templates(&ni, &t, capacity)
+        .await
+        .unwrap();
+    assert_eq!(groups.len(), 1);
+    let [only] = groups[0].overrides() else {
+        panic!("expected one compatible override")
+    };
+    assert_eq!(only.instance_type().unwrap().as_str(), "m5.xlarge");
+    ni.spec.requirements[0].values = vec!["m5.large".into()];
+    assert!(matches!(
+        provider.ensure_launch_templates(&ni, &t, capacity).await,
+        Err(Invalid(_))
+    ));
+}
+
+#[tokio::test]
+async fn concurrent_creates_share_one_version_until_evicted() {
+    let provider = provider();
+    let templates = &provider.launch_templates;
+    let calls = Cell::new(0);
+    let mut retry_token = String::new();
+    let failed = templates
+        .get_or_create([0; 32], async |token| {
+            retry_token = token.into();
+            Err(Invalid("lost response"))
+        })
+        .await;
+    assert!(failed.is_err());
+    let get = || {
+        templates.get_or_create([0; 32], async |token| {
+            calls.set(calls.get() + 1);
+            tokio::task::yield_now().await;
+            Ok(TemplateVersion::builder()
+                .launch_template_id(token)
+                .version("1")
+                .build())
+        })
+    };
+    let (first, second) = tokio::try_join!(get(), get()).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first.launch_template_id(), Some(retry_token.as_str()));
+    assert_eq!(calls.get(), 1);
+    provider.invalidate_launch_template(&retry_token).await;
+    assert_ne!(get().await.unwrap(), first);
 }
