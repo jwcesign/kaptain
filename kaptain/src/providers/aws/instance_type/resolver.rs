@@ -20,8 +20,8 @@ use std::sync::{Arc, Weak};
 use kaptain_api::v1alpha1::AWSNodeTemplate;
 use kaptain_api::v1alpha1::aws_node_template::AMIFamily;
 
-use super::{InstanceTypeCatalog, InstanceTypes, labels, pricing};
-use crate::providers::aws::disk::{DiskError, DiskInputs, Disks};
+use super::{InstanceSpec, InstanceTypeCatalog, InstanceTypes, labels, pricing};
+use crate::providers::aws::disk::{DiskError, DiskInputs, DiskSizes, Disks};
 use crate::providers::instance_type::InstanceType;
 
 pub(crate) struct ResolvedTemplate {
@@ -29,6 +29,12 @@ pub(crate) struct ResolvedTemplate {
     specs: Weak<InstanceTypes>,
     prices: Weak<pricing::SpotPrices>,
     pub(crate) types: Arc<[InstanceType]>,
+}
+
+pub(in crate::providers::aws) struct LaunchCandidate<'a> {
+    pub(in crate::providers::aws) machine: InstanceType,
+    pub(in crate::providers::aws) image_id: &'a str,
+    pub(in crate::providers::aws) disks: DiskSizes,
 }
 
 impl InstanceTypeCatalog {
@@ -55,7 +61,11 @@ impl InstanceTypeCatalog {
             version: version.clone(),
             specs,
             prices,
-            types: self.candidates(template, &disks).into(),
+            types: self
+                .candidates(template, &disks, self.types.iter())
+                .into_iter()
+                .map(|candidate| candidate.machine)
+                .collect(),
         };
         let types = &entry.types;
         tracing::debug!(
@@ -72,7 +82,25 @@ impl InstanceTypeCatalog {
         Ok(entry)
     }
 
-    fn candidates(&self, template: &AWSNodeTemplate, disks: &Disks) -> Vec<InstanceType> {
+    /// Only re-resolve types on the NodeInstance allowlist, retaining launch inputs.
+    pub(in crate::providers::aws) fn launch_candidates<'t>(
+        &self,
+        template: &'t AWSNodeTemplate,
+        disks: &Disks,
+        names: &[String],
+    ) -> Vec<LaunchCandidate<'t>> {
+        let types = names
+            .iter()
+            .filter_map(|name| self.types.get_key_value(name));
+        self.candidates(template, disks, types)
+    }
+
+    fn candidates<'a, 't>(
+        &self,
+        template: &'t AWSNodeTemplate,
+        disks: &Disks,
+        types: impl Iterator<Item = (&'a String, &'a InstanceSpec)>,
+    ) -> Vec<LaunchCandidate<'t>> {
         let Some(status) = &template.status else {
             return Vec::new();
         };
@@ -84,7 +112,7 @@ impl InstanceTypeCatalog {
 
         let mut candidates = Vec::new();
         let mut invalid_disks = 0;
-        for (name, spec) in self.types.iter() {
+        for (name, spec) in types {
             // AL2023 does not support first-generation Graviton.
             if matches!(template.spec.ami_family, AMIFamily::AL2023) && name.starts_with("a1.") {
                 continue;
@@ -93,26 +121,34 @@ impl InstanceTypeCatalog {
                 vcpus: spec.vcpus,
                 memory_mib: spec.memory_mib,
             };
-            let Ok(storage) = disks.kubelet_gib(Some(inputs)) else {
+            let Ok(sizes) = disks.resolve(inputs) else {
                 invalid_disks += 1;
                 continue;
             };
             for arch in &spec.architectures {
                 let labels = spec.labels(name, &self.region, arch);
-                if !status.amis.iter().any(|ami| {
-                    ami.requirements
-                        .iter()
-                        .all(|req| labels::matches(&labels, req))
-                }) {
+                let Some(ami) = status
+                    .amis
+                    .iter()
+                    .filter(|ami| {
+                        ami.requirements
+                            .iter()
+                            .all(|req| labels::matches(&labels, req))
+                    })
+                    .min_by_key(|ami| &ami.id)
+                else {
                     continue;
-                }
+                };
                 let offerings = spec.offerings(name, &zones, &self.spot);
                 if offerings.is_empty() {
                     continue;
                 }
-                let Some((capacity, allocatable)) =
-                    spec.resources(&template.spec, arch, storage, self.vm_memory_overhead_bps)
-                else {
+                let Some((capacity, allocatable)) = spec.resources(
+                    &template.spec,
+                    arch,
+                    sizes.kubelet_gib,
+                    self.vm_memory_overhead_bps,
+                ) else {
                     continue;
                 };
                 tracing::trace!(
@@ -124,12 +160,17 @@ impl InstanceTypeCatalog {
                     ?offerings,
                     "Resolved template instance type"
                 );
-                candidates.push(InstanceType {
+                let machine = InstanceType {
                     name: name.clone(),
                     labels,
                     capacity,
                     allocatable,
                     offerings,
+                };
+                candidates.push(LaunchCandidate {
+                    machine,
+                    image_id: &ami.id,
+                    disks: sizes.clone(),
                 });
             }
         }

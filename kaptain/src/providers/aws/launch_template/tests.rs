@@ -15,12 +15,11 @@
 use aws_sdk_eks::types::{Certificate, Cluster as EKSCluster, KubernetesNetworkConfigResponse};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use kaptain_api::v1alpha1::NodeInstance;
+use k8s_openapi::apimachinery::pkg::util::intstr::IntOrString;
 use serde_json::json;
 
+use super::super::instance_type::tests::launch_catalog;
 use super::*;
-use crate::labels::{LABEL_CAPACITY_TYPE, LABEL_INSTANCE_TYPE, LABEL_ZONE};
-use crate::providers::instance_type::CapacityType;
 
 fn cluster() -> Cluster {
     let eks = EKSCluster::builder()
@@ -53,6 +52,115 @@ fn instance() -> NodeInstance {
             "startupTaints": [{"key":"init","effect":"NoExecute"}]
         }
     })).unwrap()
+}
+
+fn template() -> AWSNodeTemplate {
+    let mut t: AWSNodeTemplate = serde_saphyr::from_str(sample!("awsnodetemplate.yaml")).unwrap();
+    t.metadata.uid = Some("owner".into());
+    t.metadata.generation = Some(4);
+    t.spec.kubelet = None;
+    t.status = Some(serde_json::from_value(json!({
+        "instanceProfile": "profile",
+        "amis": [{"id": "ami-test", "requirements": []}],
+        "securityGroups": [{"id":"sg-b","name":"b"},{"id":"sg-a","name":"a"}],
+        "subnets": [{"id":"subnet-b","zone":"us-east-1b"},{"id":"subnet-a","zone":"us-east-1a"}],
+        "conditions": [{"type":"Ready","status":"True","observedGeneration":4,
+            "lastTransitionTime":"2026-01-01T00:00:00Z","reason":"Ready","message":""}]
+    })).unwrap());
+    t
+}
+
+#[test]
+fn groups_by_rendered_disks_and_max_pods_and_keeps_only_allowed_offerings() {
+    let catalog = launch_catalog();
+    let mut t = template();
+    let mut ni = instance();
+    let build = |ni: &NodeInstance, t: &AWSNodeTemplate, capacity| {
+        plans(&catalog, ni, t, ready_status(ni, t)?, &cluster(), capacity)
+    };
+    let groups = build(&ni, &t, CapacityType::OnDemand).unwrap();
+    assert_eq!(groups.len(), 2);
+    let keys: Vec<_> = groups.keys().copied().collect();
+    for plan in groups.into_values() {
+        let data = plan.data;
+        let disk = &data.disks[0].ebs;
+        let names: Vec<_> = plan
+            .overrides
+            .iter()
+            .map(|o| {
+                assert_eq!(o.subnet_id(), Some("subnet-a"));
+                o.instance_type().unwrap().as_str()
+            })
+            .collect();
+        let mime = String::from_utf8(STANDARD.decode(data.user_data).unwrap()).unwrap();
+        let config: serde_json::Value = serde_json::from_str(
+            mime.split("\r\n\r\n")
+                .nth(2)
+                .unwrap()
+                .split("\r\n")
+                .next()
+                .unwrap(),
+        )
+        .unwrap();
+        let (size, pods) = match names.as_slice() {
+            ["c5.large", "m5.large"] => (40, 29),
+            ["m5.xlarge"] => (44, 58),
+            _ => panic!("unexpected group {names:?}"),
+        };
+        assert_eq!(disk.volume_size_gib, Some(IntOrString::Int(size)));
+        assert_eq!(config["spec"]["kubelet"]["config"]["maxPods"], pods);
+        assert_eq!(config["spec"]["cluster"]["certificateAuthority"], "Q0E=");
+        assert_eq!(
+            config["spec"]["kubelet"]["flags"],
+            json!([
+                "--node-labels=example.com/team=platform,kaptain.sh/capacity-type=on-demand,kaptain.sh/nodepool=workers",
+                "--register-with-taints=dedicated=ci:NoSchedule,init=:NoExecute"
+            ])
+        );
+    }
+    t.status.as_mut().unwrap().security_groups.reverse();
+    ni.metadata.name = Some("another".into());
+    assert_eq!(
+        build(&ni, &t, CapacityType::OnDemand)
+            .unwrap()
+            .into_keys()
+            .collect::<Vec<_>>(),
+        keys
+    );
+    assert!(build(&ni, &t, CapacityType::Spot).is_err());
+    ni.spec.requests.insert(
+        "cpu".into(),
+        k8s_openapi::apimachinery::pkg::api::resource::Quantity("3".into()),
+    );
+    assert_eq!(build(&ni, &t, CapacityType::OnDemand).unwrap().len(), 1);
+    t.metadata.generation = Some(5);
+    assert!(ready_status(&ni, &t).is_err());
+}
+
+#[test]
+fn extra_disks_split_groups_and_snapshot_sizes_stay_unset() {
+    let mut t = template();
+    let ni = instance();
+    let mut extra = t.spec.block_device_mappings[0].clone();
+    extra.device_name = "/dev/xvdf".into();
+    extra.ebs.volume_size_gib = Some(IntOrString::String("$MEMORY_GIB".into()));
+    t.spec.block_device_mappings.push(extra.clone());
+    extra.device_name = "/dev/xvdg".into();
+    extra.ebs.volume_size_gib = None;
+    extra.ebs.snapshot_id = Some("snap-123".into());
+    t.spec.block_device_mappings.push(extra);
+    let groups = plans(
+        &launch_catalog(),
+        &ni,
+        &t,
+        ready_status(&ni, &t).unwrap(),
+        &cluster(),
+        CapacityType::OnDemand,
+    )
+    .unwrap();
+    assert_eq!(groups.len(), 3);
+    let data = groups.into_values().next().unwrap().data;
+    assert_eq!(data.disks[2].ebs.volume_size_gib, None);
 }
 
 #[test]
