@@ -4,5 +4,16 @@ cloudProvider: aws
 clusterName: example-cluster
 # VM memory reserved before kubelet deductions. Defaults to 7.5%. Set to "0%" to disable.
 vmMemoryOverhead: "7.5%"
+# Lease in the controller namespace. Its RBAC must allow this name.
+leaderElection:
+  leaseName: kaptain-leader-election
+  # Shown in the Lease holder, followed by a random suffix.
+  identityPrefix: kaptain
+  # A standby takes over when the Lease has not been renewed for this long.
+  leaseDuration: 15s
+  # The leader stops if it cannot renew for this long. Must be less than leaseDuration.
+  renewDeadline: 10s
+  # Time between attempts. Must be less than renewDeadline.
+  retryPeriod: 2s
 # Uncomment to normalize CPU against a measured instance type.
 # cpuNormalizationBaseline: m5.large

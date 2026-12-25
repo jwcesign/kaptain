@@ -15,6 +15,7 @@
 //! Run typed controllers and their supporting tasks until shutdown.
 
 pub(crate) mod conditions;
+mod leader;
 mod shared;
 mod watch;
 
@@ -36,6 +37,7 @@ use tokio::sync::Notify;
 use tokio::time::interval;
 
 use self::watch::ControllerBuilder;
+pub(crate) use leader::LeaderElection;
 pub(crate) use shared::{Changes, SharedStore};
 
 const DEFAULT_MAX_CONCURRENT_RECONCILES: u16 = 100;

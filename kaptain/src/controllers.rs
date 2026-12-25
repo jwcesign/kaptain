@@ -36,20 +36,22 @@ use serde_json::Value;
 use self::instance_type::InstanceCatalog;
 use crate::providers::aws::AWSProvider;
 use crate::providers::drift::DriftProvider;
-use crate::runtime::Manager;
+use crate::runtime::{LeaderElection, Manager};
 use crate::{CloudProvider, Config};
 
 const NODE_POOL_SNAPSHOT: &str = "kaptain.sh/nodepool-snapshot";
 
-/// Run the resource controllers until shutdown.
+/// Wait for leadership, then run the resource controllers until shutdown.
 ///
 /// # Errors
-/// Returns an error if cloud initialization, the webhook or shutdown signal handling fails.
+/// Returns an error if cloud initialization, the webhook or shutdown signal handling fails,
+/// or if another process may have become the leader.
 pub async fn run(config: Config, kube_client: Client) -> Result<(), Box<dyn Error>> {
     let baseline = config
         .cpu_normalization_baseline
         .filter(|name| !name.is_empty());
     let normalize_cpu = baseline.is_some();
+    let election = LeaderElection::new(kube_client.clone(), config.leader_election)?;
     let mut manager = Manager::default();
     match config.cloud_provider {
         CloudProvider::AWS => {
@@ -80,8 +82,9 @@ pub async fn run(config: Config, kube_client: Client) -> Result<(), Box<dyn Erro
     }
     tokio::select! {
         biased;
+        // Standbys serve too because the Service can route requests to any replica.
         result = crate::webhook::serve(), if normalize_cpu => result,
-        result = manager.run() => Ok(result?),
+        result = election.run(manager.run()) => Ok(result?),
     }
 }
 

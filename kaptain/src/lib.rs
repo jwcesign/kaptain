@@ -34,6 +34,6 @@ mod runtime;
 mod scheduling;
 mod webhook;
 
-pub use config::{CloudProvider, Config, ConfigError};
+pub use config::{CloudProvider, Config, ConfigError, LeaderElectionConfig};
 pub use controllers::run;
 pub use providers::aws::{AWSConfigError, AWSProvider};
