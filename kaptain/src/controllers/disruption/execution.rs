@@ -93,9 +93,7 @@ impl Controller {
             remove,
             create,
         } = plan;
-        let Some(marker) = strategy::marker(reason) else {
-            return Ok(());
-        };
+        let marker = strategy::marker(reason);
         if !strategy::independent(reason)
             && pool
                 .metadata

@@ -8,6 +8,9 @@
 ### How many lines were added?
 
 <!-- Report additions separately under Tests, Documentation, and Implementation. Aim for at most 500 new lines of implementation code. -->
+* Tests — x
+* Documentation — y
+* Implementation — z
 
 ### How was this tested?
 

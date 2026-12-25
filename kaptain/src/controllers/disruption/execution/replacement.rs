@@ -92,9 +92,7 @@ impl Controller {
             return Ok(CommandState::Completed);
         };
         let reason = first.reason;
-        let Some(marker) = strategy::marker(reason) else {
-            return Ok(CommandState::Completed);
-        };
+        let marker = strategy::marker(reason);
         let now = Timestamp::now();
         if elapsed(first.started_at.0, now, REPLACEMENT_TIMEOUT) {
             return self.cancel_rotation(pool, snapshot, records).await;

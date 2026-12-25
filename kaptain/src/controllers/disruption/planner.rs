@@ -14,6 +14,7 @@
 
 //! Describe the sources and replacements together, before any cluster writes.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use k8s_openapi::api::core::v1::Node;
@@ -37,7 +38,7 @@ pub(super) struct Plan<'a> {
 pub(super) type Plans<'a> = Vec<(&'a NodePool, Plan<'a>)>;
 
 pub(super) struct Planner<P: DriftProvider, S> {
-    pub(super) cursor: String,
+    pub(super) cursors: HashMap<DisruptionReason, String>,
     pub(super) provider: Arc<P>,
     pub(super) templates: Api<P::Template>,
     pub(super) budgets: Api<PodDisruptionBudget>,
@@ -52,7 +53,7 @@ impl<P: DriftProvider<Template: NodeTemplate>, S: Simulator> Planner<P, S> {
         scheduler: S,
     ) -> Self {
         Self {
-            cursor: String::new(),
+            cursors: HashMap::new(),
             provider,
             templates,
             budgets: Api::all(client),
@@ -67,7 +68,7 @@ impl<P: DriftProvider<Template: NodeTemplate>, S: Simulator> Planner<P, S> {
         snapshot: &Snapshot<'_>,
         reason: DisruptionReason,
         sources: &[(&NodeInstance, &Node)],
-        limits: Option<EvictionLimits>,
+        limits: Option<&EvictionLimits>,
     ) -> Result<Option<Vec<NodeInstance>>, kube::Error> {
         let pairs: Vec<_> = sources
             .iter()

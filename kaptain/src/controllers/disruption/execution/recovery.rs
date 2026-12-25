@@ -99,8 +99,8 @@ impl Controller {
         if node.metadata.deletion_timestamp.is_none()
             && provider_id(node) == Some(id)
             && strategy::ORDER
-                .iter()
-                .filter_map(|&reason| strategy::marker(reason))
+                .into_iter()
+                .map(strategy::marker)
                 .any(|marker| marked(node, marker))
         {
             self.mark(node, None).await?;
@@ -133,9 +133,7 @@ impl Controller {
             .and_then(|uid| self.queue.get(uid));
         let now = Timestamp::now();
         let interrupted = history(pool).iter().filter(|record| {
-            if !snapshot.instances.contains_key(record.provider_id.as_str())
-                || strategy::marker(record.reason).is_none()
-            {
+            if !snapshot.instances.contains_key(record.provider_id.as_str()) {
                 return false;
             }
             if strategy::independent(record.reason) {

@@ -12,34 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Select drifted instances and recheck the drift against the current template.
-
-use std::sync::Arc;
+//! Identify drifted instances and recheck drift against the current template.
 
 use k8s_openapi::api::core::v1::Node;
-use kaptain_api::v1alpha1::node_pool::DisruptionReason;
 use kaptain_api::v1alpha1::{NodeInstance, NodePool};
 use kube::{Api, Resource};
 
-use super::super::budget;
-use super::super::candidate::ByPool;
-use super::super::planner::{Plan, Planner, Plans};
-use super::super::workload::EvictionLimits;
-use super::{Controller, Snapshot};
 use crate::controllers::conditions::{READY, STATUS_TRUE, condition_status, has_condition};
 use crate::controllers::node_instance::still_drifted;
 use crate::controllers::node_template::NodeTemplate;
-use crate::controllers::provisioning::Simulator;
 use crate::providers::drift::{DRIFTED, DriftProvider};
 
 pub(super) fn eligible(ni: &NodeInstance) -> bool {
     has_condition(ni, DRIFTED)
-}
-
-pub(super) fn active(pool: &NodePool) -> bool {
-    pool.status.as_ref().is_some_and(|status| {
-        condition_status(&status.conditions, READY, pool.metadata.generation) == STATUS_TRUE
-    })
 }
 
 pub(super) async fn recheck<P: DriftProvider<Template: NodeTemplate>>(
@@ -62,61 +47,4 @@ pub(super) async fn recheck<P: DriftProvider<Template: NodeTemplate>>(
         }
     }
     Ok(true)
-}
-
-pub(super) async fn plan<'a>(
-    planner: &mut Planner<impl DriftProvider<Template: NodeTemplate>, impl Simulator>,
-    controller: &Controller,
-    pools: &'a [Arc<NodePool>],
-    snapshot: &Snapshot<'_>,
-    mut candidates: ByPool<'a>,
-) -> Result<Plans<'a>, kube::Error> {
-    let mut eligible = Vec::new();
-    for pool in pools {
-        if let Some(name) = pool.metadata.name.as_deref()
-            && let Some(nodes) = candidates.remove(name)
-            && budget::available(pool, DisruptionReason::Drifted, snapshot, &[])
-        {
-            eligible.extend(nodes.into_iter().map(|node| (pool.as_ref(), node)));
-        }
-    }
-    let limits = if eligible.iter().any(|(_, c)| c.busy) {
-        let limits = EvictionLimits::load(&planner.budgets).await?;
-        limits.filter_candidates(&mut eligible, snapshot.pods);
-        Some(limits)
-    } else {
-        None
-    };
-    // Advance even when a workload fails simulation, so other sources get a turn.
-    let next = eligible
-        .into_iter()
-        .min_by_key(|(_, c)| (c.id <= planner.cursor.as_str(), c.id));
-    let Some((pool, remove)) = next else {
-        return Ok(Vec::new());
-    };
-    planner.cursor = remove.id.into();
-    if controller.activity.quiet_since(remove.node_name) > remove.validating_since {
-        return Ok(Vec::new());
-    }
-    let Some(create) = planner
-        .simulate(
-            controller,
-            pool,
-            snapshot,
-            DisruptionReason::Drifted,
-            &[(remove.ni, remove.node)],
-            limits,
-        )
-        .await?
-    else {
-        return Ok(Vec::new());
-    };
-    Ok(vec![(
-        pool,
-        Plan {
-            reason: DisruptionReason::Drifted,
-            remove: vec![remove],
-            create,
-        },
-    )])
 }

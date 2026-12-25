@@ -139,6 +139,15 @@ pub(crate) fn provider() -> AWSProvider {
     AWSProvider::from_config(&config).unwrap()
 }
 
+impl AWSProvider {
+    pub(crate) fn set_test_on_demand_prices(&mut self, prices: &[(&str, u64)]) {
+        let types = Arc::get_mut(&mut self.instance_types.get_mut().types).unwrap();
+        for &(name, price) in prices {
+            types.get_mut(name).unwrap().on_demand = Some(HourlyPrice(price));
+        }
+    }
+}
+
 #[tokio::test]
 async fn prices_only_supported_offerings_and_keeps_the_latest_quote_per_zone() {
     use UsageClassType::{OnDemand, Spot};
