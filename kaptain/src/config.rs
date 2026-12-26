@@ -15,6 +15,7 @@
 //! File-based controller configuration.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -36,6 +37,35 @@ pub struct Config {
         deserialize_with = "parse_vm_memory_overhead"
     )]
     pub vm_memory_overhead_bps: u16,
+    #[serde(default, deserialize_with = "parse_leader_election")]
+    pub leader_election: LeaderElectionConfig,
+}
+
+/// Lease that elects the process allowed to run controllers.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct LeaderElectionConfig {
+    pub lease_name: String,
+    /// Replicas share this value, so each process adds a random suffix.
+    pub identity_prefix: String,
+    /// How long a standby waits after the last renewal before taking over.
+    pub lease_duration: kube::core::Duration,
+    /// How long the leader keeps working without a successful renewal.
+    pub renew_deadline: kube::core::Duration,
+    /// Time between attempts to acquire or renew the Lease.
+    pub retry_period: kube::core::Duration,
+}
+
+impl Default for LeaderElectionConfig {
+    fn default() -> Self {
+        Self {
+            lease_name: "kaptain-leader-election".into(),
+            identity_prefix: "kaptain".into(),
+            lease_duration: Duration::from_secs(15).into(),
+            renew_deadline: Duration::from_secs(10).into(),
+            retry_period: Duration::from_secs(2).into(),
+        }
+    }
 }
 
 /// Cloud implementations supported by this binary.
@@ -85,6 +115,24 @@ fn parse_vm_memory_overhead<'de, D: Deserializer<'de>>(deserializer: D) -> Resul
         .ok()
         .filter(|&bps| bps < 10_000)
         .ok_or_else(invalid)
+}
+
+fn parse_leader_election<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<LeaderElectionConfig, D::Error> {
+    let config = LeaderElectionConfig::deserialize(deserializer)?;
+    // The Lease stores whole seconds. The leader must stop before a standby can take over.
+    let lease_seconds = Duration::from(config.lease_duration).as_secs();
+    if config.lease_duration.is_negative()
+        || config.retry_period <= Duration::ZERO
+        || config.renew_deadline <= config.retry_period
+        || config.renew_deadline >= Duration::from_secs(lease_seconds)
+    {
+        return Err(D::Error::custom(
+            "leaderElection requires leaseDuration (whole seconds) > renewDeadline > retryPeriod > 0",
+        ));
+    }
+    Ok(config)
 }
 
 #[cfg(test)]

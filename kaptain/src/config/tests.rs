@@ -23,6 +23,7 @@ fn sample_selects_aws_and_existing_global_settings_remain_compatible() {
     assert_eq!(legacy.cpu_normalization_baseline, None);
     assert_eq!(config.cpu_normalization_baseline, None);
     assert_eq!(config.vm_memory_overhead_bps, legacy.vm_memory_overhead_bps);
+    assert_eq!(config.leader_election, legacy.leader_election);
     let with_webhook =
         format!("{sample}\nprovisionFilterWebhook:\n  service:\n    name: example-policy\n");
     assert!(serde_saphyr::from_str::<Config>(&with_webhook).is_ok());
@@ -49,6 +50,24 @@ fn vm_memory_overhead_accepts_zero_and_rejects_invalid_percentages() {
     assert_eq!(parse("99.99%").unwrap().vm_memory_overhead_bps, 9999);
     for value in ["-1%", "100%", "7.5", "1.234%"] {
         assert!(parse(value).is_err(), "{value}");
+    }
+}
+
+#[test]
+fn leader_election_rejects_timings_that_allow_two_leaders() {
+    for timings in [
+        "leaseDuration: 10s",
+        "leaseDuration: 10.9s, renewDeadline: 10.5s",
+        "leaseDuration: -15s",
+        "renewDeadline: 2s",
+        "retryPeriod: 0s",
+        "retryPeriod: -1s",
+    ] {
+        let contents = format!("cloudProvider: aws\nleaderElection: {{{timings}}}");
+        assert!(
+            serde_saphyr::from_str::<Config>(&contents).is_err(),
+            "{timings}"
+        );
     }
 }
 
