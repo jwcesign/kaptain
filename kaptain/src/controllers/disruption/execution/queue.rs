@@ -47,8 +47,7 @@ impl Controller {
             let command = pending.remove(uid);
             if command.is_some()
                 || history(pool).iter().any(|record| {
-                    strategy::marker(record.reason).is_some()
-                        && !strategy::independent(record.reason)
+                    !strategy::independent(record.reason)
                         && snapshot.instances.contains_key(record.provider_id.as_str())
                 })
             {

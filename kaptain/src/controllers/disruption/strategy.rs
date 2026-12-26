@@ -26,21 +26,29 @@ use kaptain_api::v1alpha1::node_pool::{DisruptionReason, PoolLifecycle};
 use kaptain_api::v1alpha1::{NodeInstance, NodePool};
 use kube::Api;
 
+use super::budget;
 use super::candidate::ByPool;
-use super::planner::{Planner, Plans};
+use super::planner::{Plan, Planner, Plans};
+use super::workload::EvictionLimits;
 use super::{Candidate, Controller, Snapshot, duration, elapsed};
+use crate::controllers::conditions::{READY, STATUS_TRUE, condition_status};
 use crate::controllers::node_template::NodeTemplate;
 use crate::controllers::provisioning::Simulator;
 use crate::providers::drift::{DRIFTED, DriftProvider};
 
-pub(super) const ORDER: [DisruptionReason; 2] =
-    [DisruptionReason::Drifted, DisruptionReason::Empty];
+const MAX_CHEAPER_SIMULATIONS: usize = 8;
 
-pub(super) fn marker(reason: DisruptionReason) -> Option<&'static str> {
+pub(super) const ORDER: [DisruptionReason; 3] = [
+    DisruptionReason::Drifted,
+    DisruptionReason::Empty,
+    DisruptionReason::Cheaper,
+];
+
+pub(super) fn marker(reason: DisruptionReason) -> &'static str {
     match reason {
-        DisruptionReason::Drifted => Some(DRIFTED),
-        DisruptionReason::Empty => Some("Empty"),
-        DisruptionReason::Cheaper => None,
+        DisruptionReason::Drifted => DRIFTED,
+        DisruptionReason::Empty => "Empty",
+        DisruptionReason::Cheaper => "Cheaper",
     }
 }
 
@@ -48,9 +56,16 @@ pub(super) fn independent(reason: DisruptionReason) -> bool {
     reason == DisruptionReason::Empty
 }
 
+fn pool_ready(pool: &NodePool) -> bool {
+    pool.status.as_ref().is_some_and(|status| {
+        condition_status(&status.conditions, READY, pool.metadata.generation) == STATUS_TRUE
+    })
+}
+
 pub(super) enum Strategy {
     Drifted,
     Empty(Duration),
+    Cheaper(Duration),
 }
 
 impl Strategy {
@@ -68,9 +83,11 @@ impl Strategy {
             return None;
         }
         match reason {
-            DisruptionReason::Drifted => drifted::active(pool).then_some(Self::Drifted),
+            DisruptionReason::Drifted => pool_ready(pool).then_some(Self::Drifted),
             DisruptionReason::Empty => Some(Self::Empty(duration(&spec.consolidate_after)?)),
-            DisruptionReason::Cheaper => None,
+            DisruptionReason::Cheaper => {
+                pool_ready(pool).then_some(Self::Cheaper(duration(&spec.consolidate_after)?))
+            }
         }
     }
 
@@ -78,13 +95,14 @@ impl Strategy {
         match self {
             Self::Drifted => DisruptionReason::Drifted,
             Self::Empty(_) => DisruptionReason::Empty,
+            Self::Cheaper(_) => DisruptionReason::Cheaper,
         }
     }
 
     pub(super) fn still_eligible(&self, ni: &NodeInstance) -> bool {
         match self {
             Self::Drifted => drifted::eligible(ni),
-            Self::Empty(_) => true,
+            Self::Empty(_) | Self::Cheaper(_) => true,
         }
     }
 
@@ -92,6 +110,7 @@ impl Strategy {
         match self {
             Self::Drifted => self.still_eligible(candidate.ni),
             Self::Empty(delay) => !candidate.busy && elapsed(candidate.last_activity, now, *delay),
+            Self::Cheaper(delay) => elapsed(candidate.last_activity, now, *delay),
         }
     }
 }
@@ -106,11 +125,72 @@ pub(super) async fn plan<'a>(
 ) -> Result<Plans<'a>, kube::Error> {
     match reason {
         DisruptionReason::Empty => Ok(empty::plan(pools, candidates)),
-        DisruptionReason::Drifted => {
-            drifted::plan(planner, controller, pools, snapshot, candidates).await
+        DisruptionReason::Drifted | DisruptionReason::Cheaper => {
+            plan_single(planner, controller, pools, snapshot, candidates, reason).await
         }
-        DisruptionReason::Cheaper => Ok(Vec::new()),
     }
+}
+
+async fn plan_single<'a>(
+    planner: &mut Planner<impl DriftProvider<Template: NodeTemplate>, impl Simulator>,
+    controller: &Controller,
+    pools: &'a [Arc<NodePool>],
+    snapshot: &Snapshot<'_>,
+    mut candidates: ByPool<'a>,
+    reason: DisruptionReason,
+) -> Result<Plans<'a>, kube::Error> {
+    let limit = if reason == DisruptionReason::Cheaper {
+        MAX_CHEAPER_SIMULATIONS
+    } else {
+        1
+    };
+    let mut eligible = Vec::new();
+    for pool in pools {
+        if let Some(name) = pool.metadata.name.as_deref()
+            && let Some(nodes) = candidates.remove(name)
+            && budget::available(pool, reason, snapshot, &[])
+        {
+            eligible.extend(nodes.into_iter().map(|node| (pool.as_ref(), node)));
+        }
+    }
+    let limits = if eligible.iter().any(|(_, c)| c.busy) {
+        let limits = EvictionLimits::load(&planner.budgets).await?;
+        limits.filter_candidates(&mut eligible, snapshot.pods);
+        Some(limits)
+    } else {
+        None
+    };
+    let cursor = planner.cursors.entry(reason).or_default().as_str();
+    eligible.sort_unstable_by_key(|(_, c)| (c.id <= cursor, c.id));
+    // Advance even when a workload fails simulation, so other sources get a turn.
+    for (pool, remove) in eligible.into_iter().take(limit) {
+        planner.cursors.insert(reason, remove.id.into());
+        if controller.activity.quiet_since(remove.node_name) > remove.validating_since {
+            continue;
+        }
+        let Some(create) = planner
+            .simulate(
+                controller,
+                pool,
+                snapshot,
+                reason,
+                &[(remove.ni, remove.node)],
+                limits.as_ref(),
+            )
+            .await?
+        else {
+            continue;
+        };
+        return Ok(vec![(
+            pool,
+            Plan {
+                reason,
+                remove: vec![remove],
+                create,
+            },
+        )]);
+    }
+    Ok(Vec::new())
 }
 
 pub(super) async fn recheck<P: DriftProvider<Template: NodeTemplate>>(
@@ -121,8 +201,9 @@ pub(super) async fn recheck<P: DriftProvider<Template: NodeTemplate>>(
     sources: &[(&NodeInstance, &Node)],
 ) -> Result<bool, kube::Error> {
     match reason {
+        DisruptionReason::Empty => Ok(false),
+        DisruptionReason::Cheaper => Ok(true),
         DisruptionReason::Drifted => drifted::recheck(provider, templates, pool, sources).await,
-        _ => Ok(false),
     }
 }
 

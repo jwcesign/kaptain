@@ -12,21 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use http::Method;
 use k8s_openapi::api::policy::v1::PodDisruptionBudget;
-use kaptain_api::v1alpha1::node_pool::DisruptionReason::{Drifted, Empty};
+use kaptain_api::v1alpha1::node_pool::DisruptionReason::{Cheaper, Drifted, Empty};
 use kube::ResourceExt;
 use serde_json::json;
 
 use super::super::tests::{
-    controller, destination, drift_waiting, drifted_worker, planner, pool, ready_pool, source,
-    workload,
+    controller, destination, drift_waiting, drifted_worker, planner, pool, ready_pool,
+    second_worker, source, workload,
 };
 use super::super::workload::EvictionLimits;
-use super::super::{Activity, active_pools};
+use super::super::{Activity, VALIDATION_DELAY, active_pools};
 use super::*;
 use crate::controllers::nomination::NOMINATED_PODS;
 use crate::controllers::tests::synced;
+use crate::labels::{LABEL_CAPACITY_TYPE, LABEL_INSTANCE_TYPE, LABEL_ZONE};
 use crate::providers::aws::test_provider;
 
 #[test]
@@ -231,4 +235,90 @@ fn candidate_filter_allows_sequential_eviction_but_skips_blocked_nodes() {
     assert_eq!(candidates.len(), 1);
     EvictionLimits::new(vec![pdb_with_allowance(0)]).filter_candidates(&mut candidates, &pods);
     assert!(candidates.is_empty());
+}
+
+#[tokio::test]
+async fn cheaper_strategy_skips_optimal_nodes_and_plans_after_consolidate_after() {
+    let (mut first, node, mut provider, template) = source();
+    provider.set_test_on_demand_prices(&[("m5.large", 80_000), ("m5.xlarge", 200_000)]);
+    let label_offering = |ni: &mut NodeInstance, machine: &str| {
+        ni.labels_mut().extend([
+            (LABEL_INSTANCE_TYPE.into(), machine.into()),
+            (LABEL_ZONE.into(), "us-east-1a".into()),
+            (LABEL_CAPACITY_TYPE.into(), "on-demand".into()),
+        ]);
+    };
+    label_offering(&mut first, "m5.large");
+    let (mut second, other) = second_worker(first.clone(), node.clone());
+    label_offering(&mut second, "m5.xlarge");
+
+    let mut cheaper_pool = ready_pool();
+    cheaper_pool.spec.disruption_rules[0].reasons = vec![Cheaper.into()];
+    assert!(Strategy::active(Cheaper, &cheaper_pool).is_some());
+    assert!(Strategy::active(Cheaper, &pool()).is_none());
+
+    let mut second_pod = workload();
+    second_pod.metadata.name = Some("api-2".into());
+    second_pod.spec.as_mut().unwrap().node_name = Some("node-b".into());
+    let live_template = template.clone();
+    let p1 = workload();
+    let p2 = second_pod.clone();
+    let pod_calls = AtomicUsize::new(0);
+    let mut c = controller(move |method, path, _| match (method, path) {
+        (Method::GET, "/apis/kaptain.sh/v1alpha1/awsnodetemplates/default") => {
+            Ok(json!(live_template))
+        }
+        (Method::GET, "/api/v1/pods") => {
+            let pod = if pod_calls.fetch_add(1, Ordering::Relaxed) == 0 {
+                &p1
+            } else {
+                &p2
+            };
+            Ok(json!({"items": [pod]}))
+        }
+        (Method::GET, "/apis/policy/v1/poddisruptionbudgets") => Ok(json!({"items": []})),
+        other => panic!("unexpected request {other:?}"),
+    });
+    c.pools = synced([cheaper_pool.clone()]);
+    c.nodes = synced([node.clone(), other.clone()]);
+    c.pods = synced([workload(), second_pod.clone()]);
+    c.instances = synced([first.clone(), second.clone()]);
+
+    let pools = [Arc::new(cheaper_pool)];
+    let nodes = [Arc::new(node), Arc::new(other)];
+    let instances = [Arc::new(first.clone()), Arc::new(second.clone())];
+    let pods = [Arc::new(workload()), Arc::new(second_pod)];
+    let snapshot = Snapshot::new(&instances, &nodes, &pods);
+    let since = Timestamp::now() - VALIDATION_DELAY;
+    let mut waiting = HashMap::from([(
+        Cheaper,
+        HashMap::from([
+            (first.uid().unwrap(), since),
+            (second.uid().unwrap(), since),
+        ]),
+    )]);
+    let candidates = snapshot
+        .select(
+            &active_pools(&pools),
+            &c.activity,
+            &mut waiting,
+            Timestamp::now(),
+        )
+        .take(Cheaper);
+    assert_eq!(candidates["workers"].len(), 2);
+
+    let mut planner = planner(&c, provider, Some(template));
+    let plans = plan(Cheaper, &mut planner, &c, &pools, &snapshot, candidates)
+        .await
+        .unwrap();
+    let [(_, planned)] = plans.as_slice() else {
+        panic!("expected one cheaper plan");
+    };
+    assert_eq!(planned.reason, Cheaper);
+    assert_eq!(planned.remove[0].ni.name_any(), "worker-b");
+    assert_eq!(planned.create.len(), 1);
+    assert_eq!(
+        planned.create[0].annotations()[NOMINATED_PODS],
+        "default/api-2"
+    );
 }

@@ -34,7 +34,7 @@ pub(super) async fn load_movable(
     api: &Api<Pod>,
     nodes: &[&str],
     budgets: &Api<PodDisruptionBudget>,
-    limits: Option<EvictionLimits>,
+    limits: Option<&EvictionLimits>,
 ) -> Result<Option<Vec<Pod>>, kube::Error> {
     let mut pods = Vec::new();
     for node in nodes {
@@ -46,9 +46,13 @@ pub(super) async fn load_movable(
         return Ok(Some(pods));
     }
     // Revalidation after tainting must use fresh budgets.
+    let loaded;
     let limits = match limits {
         Some(limits) => limits,
-        None => EvictionLimits::load(budgets).await?,
+        None => {
+            loaded = EvictionLimits::load(budgets).await?;
+            &loaded
+        }
     };
     Ok(pods.iter().all(|pod| limits.allows(pod)).then_some(pods))
 }
