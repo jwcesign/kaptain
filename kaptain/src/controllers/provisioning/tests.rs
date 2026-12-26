@@ -965,7 +965,7 @@ impl InstanceCatalog for PricedCatalog {
 #[tokio::test]
 async fn cheaper_simulation_handles_ready_capacity_splits_and_missing_or_cheapest_sources() {
     let mut template: AWSNodeTemplate = serde_saphyr::from_str(
-        "metadata: {name: default, generation: 1}\nspec:\n  amiFamily: AL2023\n  role: r\n  subnetSelectorTerms: [{id: s}]\n  securityGroupSelectorTerms: [{id: sg}]",
+        "metadata: {name: default, generation: 1}\nspec:\n  amiFamily: AL2023\n  amiSelectorTerms: [{id: ami-1}]\n  role: r\n  subnetSelectorTerms: [{id: s}]\n  securityGroupSelectorTerms: [{id: sg}]",
     )
     .unwrap();
     let mut ready = Vec::new();
@@ -981,7 +981,7 @@ async fn cheaper_simulation_handles_ready_capacity_splits_and_missing_or_cheapes
     template.status.get_or_insert_default().conditions = ready.clone();
 
     let mut pool: NodePool = serde_saphyr::from_str(
-        "metadata: {name: workers, generation: 1}\nspec:\n  templateRef: {kind: AWSNodeTemplate, name: default}",
+        "metadata: {name: workers, generation: 1}\nspec:\n  templateRef: {kind: AWSNodeTemplate, name: default}\n  requirements: [{key: kaptain.sh/capacity-type, operator: In, values: [spot]}]",
     )
     .unwrap();
     pool.status.get_or_insert_default().conditions = ready;
